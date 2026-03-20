@@ -55,4 +55,21 @@ def get_all_urls():
     return jsonify({"urls": data})
 
 
+@url_bp.post("/delete-url")
+def delete_url():
+    data = request.get_json()
 
+    # 🔹 Validate input
+    if not data or "id" not in data:
+        abort(400, "URL ID is required")
+
+    url = Url.query.get(data["id"])
+
+    # 🔹 Idempotent behavior (important since using POST)
+    if not url:
+        return jsonify({"message": "URL already deleted"}), 200
+
+    db.session.delete(url)
+    db.session.commit()
+
+    return jsonify({"message": f"URL '{url.url}' deleted"}), 200
