@@ -28,3 +28,22 @@ def create_tag():
 def get_all_tags():
     tags = Tag.query.all()
     return jsonify({"tags": [t.to_dict() for t in tags]})
+
+@tag_bp.post("/delete-tag")
+def delete_tag():
+    data = request.get_json()
+
+    # 🔹 Input validation
+    if not data or "id" not in data:
+        abort(400, "Tag ID is required")
+
+    tag = Tag.query.get(data["id"])
+
+    # 🔹 Idempotent behavior (important for POST)
+    if not tag:
+        return jsonify({"message": "Tag already deleted"}), 200
+
+    db.session.delete(tag)
+    db.session.commit()
+
+    return jsonify({"message": f"Tag '{tag.name}' deleted"}), 200
