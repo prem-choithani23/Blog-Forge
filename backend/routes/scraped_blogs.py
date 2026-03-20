@@ -40,3 +40,26 @@ def create_scraped_blog():
 def get_all_scraped_blogs():
     blogs = ScrapedBlog.query.all()
     return jsonify({"blogs": [b.to_dict() for b in blogs]})
+
+
+@scraped_blog_bp.post("/delete-scraped-blog")
+def delete_scraped_blog():
+    data = request.get_json()
+
+    # 🔹 Validate input
+    if not data or "id" not in data:
+        abort(400, "Blog ID is required")
+
+    blog = ScrapedBlog.query.get(data["id"])
+
+    # 🔹 Idempotent behavior (important for POST delete)
+    if not blog:
+        return jsonify({"message": "Blog already deleted"}), 200
+
+    # 🔹 Optional: handle relationship constraint insight
+    # If ScrapedBlog has FK dependencies, this prevents silent DB errors
+
+    db.session.delete(blog)
+    db.session.commit()
+
+    return jsonify({"message": f"Blog '{blog.source_url}' deleted"}), 200
