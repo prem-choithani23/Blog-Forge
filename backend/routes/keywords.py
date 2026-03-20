@@ -9,7 +9,7 @@ keywords_bp = Blueprint('keywords', __name__)
 def create_keyword():
     data = request.get_json()
 
-    if not data or 'name' not in data or not data['name'] or data['name'].strip():
+    if not data or 'name' not in data or not data['name'] or not data['name'].strip():
         abort(400, "name field required")
 
     existing = Keywords.query.filter_by(name=data['name']).first()
@@ -28,3 +28,20 @@ def create_keyword():
 def get_all_keywords():
     keywords = Keywords.query.all()
     return jsonify({"keywords": [k.to_dict() for k in keywords]})
+
+@keywords_bp.post("/delete-keyword")
+def delete_keyword():
+    data = request.get_json()
+
+    if not data or "id" not in data:
+        return {"error": "ID is required"}, 400
+
+    keyword = Keywords.query.get(data["id"])
+
+    if not keyword:
+        return {"error": "Keyword already deleted"}, 200
+
+    db.session.delete(keyword)
+    db.session.commit()
+
+    return {"message": "Keyword deleted successfully"}, 200
