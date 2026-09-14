@@ -53,6 +53,9 @@ SKIP_PATTERNS = {
 def normalise_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
+def normalise_url(url: str) -> str:
+    return url if url.endswith("/") else f"{url}/"
+
 
 def fetch_sources(state: State) -> dict:
     urls = Url.query.filter_by(is_active=True).all()
@@ -73,8 +76,8 @@ def render_page(page: Page, url: str) -> str:
     return page.content()
 
 
-def is_same_site(candidate_url: str, source_url: str) -> bool:
-    return urlsplit(candidate_url).netloc == urlsplit(source_url).netloc
+def has_matching_prefix(candidate_url: str, source_url: str) -> bool:
+    return candidate_url.startswith(normalise_url(source_url))
 
 
 def discover_article_urls(html: str, source_url: str) -> list[str]:
@@ -93,7 +96,7 @@ def discover_article_urls(html: str, source_url: str) -> list[str]:
             continue
 
         parsed = urlsplit(absolute_url)
-        if parsed.scheme not in {"http", "https"} or not is_same_site(absolute_url, source_url):
+        if parsed.scheme not in {"http", "https"} or not has_matching_prefix(absolute_url, source_url) or normalise_url(absolute_url) == normalise_url(source_url):
             continue
         if absolute_url not in seen:
             seen.add(absolute_url)
