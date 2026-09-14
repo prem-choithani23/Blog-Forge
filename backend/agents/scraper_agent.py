@@ -34,7 +34,7 @@ class Article(TypedDict):
     content: str
     source_url: str
     url_id: int
-    matched: bool
+    match_count: int
 
 
 class State(TypedDict):
@@ -115,15 +115,31 @@ def extract_article(html: str, article_url: str, url_id: int, keywords: list[str
     title = normalise_text(title_element.get_text(" ", strip=True)) if title_element else None
     content = normalise_text(article.get_text(" ", strip=True)) if article else ""
     content = content[:MAX_CONTENT_LENGTH]
-    searchable_text = f"{title or ''} {content}".casefold()
-    matched = any(keyword.casefold() in searchable_text for keyword in keywords if keyword.strip())
+
+    searchable_text = content.casefold()
+    # The article body normally contains its heading. Add the title only when
+    # it is not already present so heading matches are not counted twice.
+    if title and title.casefold() not in searchable_text:
+        searchable_text = f"{title.casefold()} {searchable_text}"
+
+    # Count complete keyword words/phrases, case-insensitively. This prevents
+    # a keyword such as "AI" from matching inside unrelated words like "said".
+    normalised_keywords = {
+        normalise_text(keyword).casefold()
+        for keyword in keywords
+        if isinstance(keyword, str) and keyword.strip()
+    }
+    match_count = sum(
+        len(re.findall(rf"(?<!\w){re.escape(keyword)}(?!\w)", searchable_text))
+        for keyword in normalised_keywords
+    )
 
     return {
         "title": title,
         "content": content,
         "source_url": article_url,
         "url_id": url_id,
-        "matched": matched,
+        "match_count": match_count,
     }
 
 
@@ -152,7 +168,11 @@ def scrape_blogs(state: State) -> dict:
                             article = extract_article(article_html, article_url, source["id"], state["keywords"])
                             if article["content"]:
                                 articles.append(article)
-                                print(f"Extracted article: {article_url}", flush=True)
+                                print(
+                                    f"Extracted article: {article_url} "
+                                    f"({article['match_count']} keyword matches)",
+                                    flush=True,
+                                )
                         except Exception as exc:  # Continue with the remaining articles/sources.
                             errors.append(f"Could not scrape {article_url}: {exc}")
                             print(f"Could not scrape article {article_url}: {exc}", flush=True)
@@ -179,7 +199,10 @@ def persist_blogs(state: State) -> dict:
         blog.title = article["title"]
         blog.content = article["content"]
         blog.url_id = article["url_id"]
-        blog.matched = article["matched"]
+        # The database column is named match_score; it stores the exact
+        # keyword-occurrence count calculated for this article.
+        blog.match_score = article["match_count"]
+        blog.is_processed = False
         blog.scraped_at = now
     db.session.commit()
     print(
