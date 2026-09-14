@@ -2,8 +2,11 @@ from app import create_app
 from datetime import datetime, timezone
 import os
 import re
+from pathlib import Path
 from typing import NotRequired, TypedDict
 from urllib.parse import urldefrag, urljoin, urlsplit
+
+from dotenv import load_dotenv
 
 from extensions import db
 from models.url import Url
@@ -13,6 +16,8 @@ from models.scraped_blog import ScrapedBlog
 from bs4 import BeautifulSoup
 from langgraph.graph import END, START, StateGraph
 from playwright.sync_api import Page, sync_playwright
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 DEFAULT_TIMEOUT_MS = int(os.getenv("SCRAPER_TIMEOUT_MS", "30000"))
 MAX_ARTICLES_PER_SOURCE = int(os.getenv("SCRAPER_MAX_ARTICLES_PER_SOURCE", "25"))
@@ -39,6 +44,11 @@ class State(TypedDict):
     errors: list[str]
     persisted_count: NotRequired[int]
 
+SKIP_PATTERNS = {
+    "categories", "tags", "tag", "author", "authors",
+    "all-articles", "topic", "topics", "page", "search",
+    "feed", "rss", "wp-content", "wp-json"
+}
 
 def normalise_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
@@ -47,6 +57,7 @@ def normalise_text(value: str) -> str:
 def fetch_sources(state: State) -> dict:
     urls = Url.query.filter_by(is_active=True).all()
     keywords = Keywords.query.all()
+    print(f"Scraper loaded {len(urls)} active sources and {len(keywords)} keywords.", flush=True)
 
     return {
         "sources": [{"id": source.id, "url": source.url} for source in urls],
@@ -75,6 +86,12 @@ def discover_article_urls(html: str, source_url: str) -> list[str]:
 
     for anchor in anchors:
         absolute_url, _ = urldefrag(urljoin(source_url, anchor["href"]))
+        path_segments = urlsplit(absolute_url).path.split("/")
+
+        # Check if any skip pattern matches any path segment exactly
+        if any(word in path_segments for word in SKIP_PATTERNS):
+            continue
+
         parsed = urlsplit(absolute_url)
         if parsed.scheme not in {"http", "https"} or not is_same_site(absolute_url, source_url):
             continue
@@ -111,6 +128,7 @@ def scrape_blogs(state: State) -> dict:
     articles: list[Article] = []
     errors: list[str] = []
 
+    print(f"Scraper started for {len(state['sources'])} sources.", flush=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
@@ -118,38 +136,54 @@ def scrape_blogs(state: State) -> dict:
         try:
             for source in state["sources"]:
                 try:
+                    print(f"Scraping source: {source['url']}", flush=True)
                     listing_html = render_page(page, source["url"])
                     candidates = discover_article_urls(listing_html, source["url"])
+                    print(
+                        f"Found {len(candidates)} article candidates for {source['url']}.",
+                        flush=True,
+                    )
                     for article_url in candidates[:MAX_ARTICLES_PER_SOURCE]:
                         try:
                             article_html = render_page(page, article_url)
                             article = extract_article(article_html, article_url, source["id"], state["keywords"])
                             if article["content"]:
                                 articles.append(article)
+                                print(f"Extracted article: {article_url}", flush=True)
                         except Exception as exc:  # Continue with the remaining articles/sources.
                             errors.append(f"Could not scrape {article_url}: {exc}")
+                            print(f"Could not scrape article {article_url}: {exc}", flush=True)
                 except Exception as exc:
                     errors.append(f"Could not read source {source['url']}: {exc}")
+                    print(f"Could not read source {source['url']}: {exc}", flush=True)
         finally:
             browser.close()
 
+    print(f"Scraper finished with {len(articles)} articles and {len(errors)} errors.", flush=True)
     return {"scraped_blogs": articles, "errors": errors}
 
 
 def persist_blogs(state: State) -> dict:
     """Upsert scraped articles by canonical article URL."""
     now = datetime.now(timezone.utc)
+    created_count = 0
     for article in state["scraped_blogs"]:
         blog = ScrapedBlog.query.filter_by(source_url=article["source_url"]).first()
         if blog is None:
             blog = ScrapedBlog(source_url=article["source_url"])
             db.session.add(blog)
+            created_count += 1
         blog.title = article["title"]
         blog.content = article["content"]
         blog.url_id = article["url_id"]
         blog.matched = article["matched"]
         blog.scraped_at = now
     db.session.commit()
+    print(
+        f"Persisted {len(state['scraped_blogs'])} articles "
+        f"({created_count} created, {len(state['scraped_blogs']) - created_count} updated).",
+        flush=True,
+    )
     return {"persisted_count": len(state["scraped_blogs"])}
 
 
@@ -169,7 +203,14 @@ def run_scraper() -> dict:
     app = create_app()
     initial_state: State = {"sources": [], "keywords": [], "scraped_blogs": [], "errors": []}
     with app.app_context():
-        return graph.invoke(initial_state)
+        print("Starting scraper run.", flush=True)
+        result = graph.invoke(initial_state)
+        print(
+            f"Scraper run complete: {result.get('persisted_count', 0)} articles persisted, "
+            f"{len(result['errors'])} errors.",
+            flush=True,
+        )
+        return result
 
 
 if __name__ == "__main__":
