@@ -1,0 +1,179 @@
+from app import create_app
+from datetime import datetime, timezone
+import os
+import re
+from typing import NotRequired, TypedDict
+from urllib.parse import urldefrag, urljoin, urlsplit
+
+from extensions import db
+from models.url import Url
+from models.keyword import Keywords
+from models.scraped_blog import ScrapedBlog
+
+from bs4 import BeautifulSoup
+from langgraph.graph import END, START, StateGraph
+from playwright.sync_api import Page, sync_playwright
+
+DEFAULT_TIMEOUT_MS = int(os.getenv("SCRAPER_TIMEOUT_MS", "30000"))
+MAX_ARTICLES_PER_SOURCE = int(os.getenv("SCRAPER_MAX_ARTICLES_PER_SOURCE", "25"))
+MAX_CONTENT_LENGTH = int(os.getenv("SCRAPER_MAX_CONTENT_LENGTH", "50000"))
+
+
+class Source(TypedDict):
+    id: int
+    url: str
+
+
+class Article(TypedDict):
+    title: str | None
+    content: str
+    source_url: str
+    url_id: int
+    matched: bool
+
+
+class State(TypedDict):
+    sources: list[Source]
+    keywords: list[str]
+    scraped_blogs: list[Article]
+    errors: list[str]
+    persisted_count: NotRequired[int]
+
+
+def normalise_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def fetch_sources(state: State) -> dict:
+    urls = Url.query.filter_by(is_active=True).all()
+    keywords = Keywords.query.all()
+
+    return {
+        "sources": [{"id": source.id, "url": source.url} for source in urls],
+        "keywords": [k.name for k in keywords if k.name]
+    }
+
+def render_page(page: Page, url: str) -> str:
+    """Use Playwright for JavaScript rendering, then hand the final DOM to BS4."""
+    page.goto(url, wait_until="domcontentloaded", timeout=DEFAULT_TIMEOUT_MS)
+    # A short settle time captures most client-side article lists without the
+    # brittleness of waiting forever for analytics/advertising network traffic.
+    page.wait_for_timeout(500)
+    return page.content()
+
+
+def is_same_site(candidate_url: str, source_url: str) -> bool:
+    return urlsplit(candidate_url).netloc == urlsplit(source_url).netloc
+
+
+def discover_article_urls(html: str, source_url: str) -> list[str]:
+    """Use BS4's structural parsing to find article links in a rendered page."""
+    soup = BeautifulSoup(html, "html.parser")
+    anchors = soup.select("article a[href]") or soup.select("main a[href]")
+    found: list[str] = []
+    seen: set[str] = set()
+
+    for anchor in anchors:
+        absolute_url, _ = urldefrag(urljoin(source_url, anchor["href"]))
+        parsed = urlsplit(absolute_url)
+        if parsed.scheme not in {"http", "https"} or not is_same_site(absolute_url, source_url):
+            continue
+        if absolute_url not in seen:
+            seen.add(absolute_url)
+            found.append(absolute_url)
+    return found
+
+
+def extract_article(html: str, article_url: str, url_id: int, keywords: list[str]) -> Article:
+    """Use BS4 to remove boilerplate and extract meaningful article text."""
+    soup = BeautifulSoup(html, "html.parser")
+    for element in soup.select("script, style, noscript, nav, footer, header, aside, form"):
+        element.decompose()
+
+    article = soup.find("article") or soup.find("main") or soup.body
+    title_element = (article.find("h1") if article else None) or soup.find("h1") or soup.title
+    title = normalise_text(title_element.get_text(" ", strip=True)) if title_element else None
+    content = normalise_text(article.get_text(" ", strip=True)) if article else ""
+    content = content[:MAX_CONTENT_LENGTH]
+    searchable_text = f"{title or ''} {content}".casefold()
+    matched = any(keyword.casefold() in searchable_text for keyword in keywords if keyword.strip())
+
+    return {
+        "title": title,
+        "content": content,
+        "source_url": article_url,
+        "url_id": url_id,
+        "matched": matched,
+    }
+
+
+def scrape_blogs(state: State) -> dict:
+    articles: list[Article] = []
+    errors: list[str] = []
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_default_timeout(DEFAULT_TIMEOUT_MS)
+        try:
+            for source in state["sources"]:
+                try:
+                    listing_html = render_page(page, source["url"])
+                    candidates = discover_article_urls(listing_html, source["url"])
+                    for article_url in candidates[:MAX_ARTICLES_PER_SOURCE]:
+                        try:
+                            article_html = render_page(page, article_url)
+                            article = extract_article(article_html, article_url, source["id"], state["keywords"])
+                            if article["content"]:
+                                articles.append(article)
+                        except Exception as exc:  # Continue with the remaining articles/sources.
+                            errors.append(f"Could not scrape {article_url}: {exc}")
+                except Exception as exc:
+                    errors.append(f"Could not read source {source['url']}: {exc}")
+        finally:
+            browser.close()
+
+    return {"scraped_blogs": articles, "errors": errors}
+
+
+def persist_blogs(state: State) -> dict:
+    """Upsert scraped articles by canonical article URL."""
+    now = datetime.now(timezone.utc)
+    for article in state["scraped_blogs"]:
+        blog = ScrapedBlog.query.filter_by(source_url=article["source_url"]).first()
+        if blog is None:
+            blog = ScrapedBlog(source_url=article["source_url"])
+            db.session.add(blog)
+        blog.title = article["title"]
+        blog.content = article["content"]
+        blog.url_id = article["url_id"]
+        blog.matched = article["matched"]
+        blog.scraped_at = now
+    db.session.commit()
+    return {"persisted_count": len(state["scraped_blogs"])}
+
+
+graph_builder = StateGraph(State)
+graph_builder.add_node("fetch_sources", fetch_sources)
+graph_builder.add_node("scrape_blogs", scrape_blogs)
+graph_builder.add_node("persist_blogs", persist_blogs)
+graph_builder.add_edge(START, "fetch_sources")
+graph_builder.add_edge("fetch_sources", "scrape_blogs")
+graph_builder.add_edge("scrape_blogs", "persist_blogs")
+graph_builder.add_edge("persist_blogs", END)
+graph = graph_builder.compile()
+
+
+def run_scraper() -> dict:
+    """Run from the project root with: python -m agents.scraper_agent."""
+    app = create_app()
+    initial_state: State = {"sources": [], "keywords": [], "scraped_blogs": [], "errors": []}
+    with app.app_context():
+        return graph.invoke(initial_state)
+
+
+if __name__ == "__main__":
+    result = run_scraper()
+    print(f"Stored {result.get('persisted_count', 0)} articles; {len(result['errors'])} errors.")
+    for error in result["errors"]:
+        print(error)
