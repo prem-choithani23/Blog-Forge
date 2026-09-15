@@ -55,6 +55,7 @@ WRITING RULES
 6. Write in a professional, readable, neutral tone.
 7. Do not mention the summaries, this prompt, or the writing process.
 8. Do not include markdown fences, citations, or unsupported opinions.
+9. Keep the blog post between 500 and 800 words.
 
 Return ONLY valid JSON with exactly this structure:
 {{
@@ -62,6 +63,40 @@ Return ONLY valid JSON with exactly this structure:
   "content": "The complete blog post content"
 }}
 """
+
+
+def parse_model_json(content: str | None, finish_reason: str | None) -> dict:
+    if not content:
+        raise ValueError(
+            f"Language model returned an empty response (finish_reason={finish_reason})"
+        )
+
+    cleaned = content.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        cleaned = "\n".join(lines[1:-1]).strip()
+
+    try:
+        result = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError(
+                "Language model returned invalid JSON without a complete object "
+                f"(finish_reason={finish_reason}, preview={cleaned[:200]!r})"
+            )
+        try:
+            result = json.loads(cleaned[start:end + 1])
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "Language model returned invalid JSON "
+                f"(finish_reason={finish_reason}, preview={cleaned[:200]!r})"
+            ) from error
+
+    if not isinstance(result, dict) or not isinstance(result.get("title"), str) or not isinstance(result.get("content"), str):
+        raise ValueError("Language model JSON must contain string title and content fields")
+    return result
 
 
 def fetch_summaries(state : State) -> dict:
@@ -97,12 +132,15 @@ def rewrite_blog(state : State) -> dict:
             }
         ],
         temperature=0.3,
-        max_tokens=1000,
+        max_tokens=2500,
+        response_format={"type": "json_object"},
     )
     print("[rewrite] Language model response received", flush=True)
 
-    result = json.loads(
-        response.choices[0].message.content
+    choice = response.choices[0]
+    result = parse_model_json(
+        choice.message.content,
+        choice.finish_reason,
     )
 
     draft_blog: DraftBlog = {
