@@ -1,9 +1,39 @@
 from flask import jsonify, Blueprint, request, abort
 from extensions import db
 from models.rewritten_blog import RewrittenBlog, BlogStatus
-from models.scraped_blog import ScrapedBlog
+from models.rewritten_blog_summary import RewrittenBlogSummary
+from models.summary import Summary
 
 rewritten_blog_bp = Blueprint('rewritten_blogs', __name__)
+
+
+def _get_summaries(summary_ids, required=True):
+    if summary_ids is None and not required:
+        return None
+    if not isinstance(summary_ids, list) or not summary_ids:
+        abort(400, "summary_ids must be a non-empty list")
+    if any(isinstance(summary_id, bool) or not isinstance(summary_id, int) for summary_id in summary_ids):
+        abort(400, "summary_ids must contain only integers")
+    if len(set(summary_ids)) != len(summary_ids):
+        abort(400, "summary_ids must not contain duplicates")
+
+    summaries = Summary.query.filter(Summary.id.in_(summary_ids)).all()
+    found_ids = {summary.id for summary in summaries}
+    missing_ids = [summary_id for summary_id in summary_ids if summary_id not in found_ids]
+    if missing_ids:
+        abort(404, f"Summary IDs not found: {missing_ids}")
+    return summaries
+
+
+def _replace_summary_links(blog, summary_ids):
+    RewrittenBlogSummary.query.filter_by(
+        rewritten_blog_id=blog.id,
+    ).delete(synchronize_session=False)
+    db.session.flush()
+    blog.summary_links = [
+        RewrittenBlogSummary(summary_id=summary_id)
+        for summary_id in summary_ids
+    ]
 
 
 @rewritten_blog_bp.post("/rewritten-blogs")
@@ -12,18 +42,7 @@ def create_rewritten_blog():
 
     if not isinstance(data, dict) or "id" in data:
         abort(400, "JSON body without id required")
-    if "source_scraped_blog_id" not in data or not data["source_scraped_blog_id"]:
-        abort(400, "source_scraped_blog_id required")
-
-    # Validate that the referenced scraped blog actually exists
-    scraped_blog = db.session.get(ScrapedBlog, data['source_scraped_blog_id'])
-    if not scraped_blog:
-        abort(404, "Source Scraped Blog not found")
-
-    # Enforce the unique constraint on source_scraped_blog_id
-    existing = RewrittenBlog.query.filter_by(source_scraped_blog_id=data['source_scraped_blog_id']).first()
-    if existing:
-        abort(409, "A rewritten blog already exists for this source scraped blog")
+    summaries = _get_summaries(data.get("summary_ids"))
 
     # Validate status enum value if provided, default to DRAFT
     status_str = data.get("status", "DRAFT")
@@ -35,11 +54,17 @@ def create_rewritten_blog():
     blog = RewrittenBlog(
         title=data.get("title"),
         content=data.get("content"),
-        source_scraped_blog_id=data["source_scraped_blog_id"],
+        # Kept for compatibility with the existing schema; summaries are the
+        # authoritative source relationship.
+        source_scraped_blog_id=summaries[0].scraped_blog_id,
         status=status_enum
     )
+    if blog.source_scraped_blog_id is None:
+        abort(400, "The selected summaries must reference scraped blogs")
 
     db.session.add(blog)
+    db.session.flush()
+    _replace_summary_links(blog, data["summary_ids"])
     db.session.commit()
 
     return jsonify({"rewritten_blog": blog.to_dict()}), 201
@@ -69,18 +94,12 @@ def update_rewritten_blog(blog_id: int):
     if not isinstance(data, dict) or not data:
         abort(400, "JSON body required")
 
-    allowed_fields = {"title", "content", "source_scraped_blog_id", "status"}
+    allowed_fields = {"title", "content", "summary_ids", "status"}
     unknown_fields = set(data) - allowed_fields
     if unknown_fields:
         abort(400, f"Unsupported fields: {', '.join(sorted(unknown_fields))}")
 
-    if "source_scraped_blog_id" in data:
-        source_id = data["source_scraped_blog_id"]
-        if source_id is None or not db.session.get(ScrapedBlog, source_id):
-            abort(404, "Source scraped blog not found")
-        existing = RewrittenBlog.query.filter_by(source_scraped_blog_id=source_id).first()
-        if existing and existing.id != blog.id:
-            abort(409, "A rewritten blog already exists for this source scraped blog")
+    summaries = _get_summaries(data.get("summary_ids"), required=False)
 
     if "status" in data:
         try:
@@ -89,7 +108,14 @@ def update_rewritten_blog(blog_id: int):
             abort(400, f"Invalid status. Must be one of: {[status.name for status in BlogStatus]}")
 
     for field, value in data.items():
+        if field == "summary_ids":
+            continue
         setattr(blog, field, value)
+    if summaries is not None:
+        if summaries[0].scraped_blog_id is None:
+            abort(400, "The selected summaries must reference scraped blogs")
+        blog.source_scraped_blog_id = summaries[0].scraped_blog_id
+        _replace_summary_links(blog, data["summary_ids"])
     db.session.commit()
     return jsonify({"rewritten_blog": blog.to_dict()})
 

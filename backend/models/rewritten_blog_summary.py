@@ -27,6 +27,11 @@ class RewrittenBlogSummary(db.Model, TimestampMixin):
         ForeignKey("summaries.id", ondelete="CASCADE"),
         nullable=False,
     )
+    rewritten_blog = db.relationship(
+        "RewrittenBlog",
+        back_populates="summary_links",
+    )
+    summary = db.relationship("Summary")
 
     def to_dict(self) -> dict:
         return {

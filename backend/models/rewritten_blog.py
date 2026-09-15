@@ -18,6 +18,11 @@ class RewrittenBlog(db.Model, TimestampMixin):
     content = db.Column(Text, nullable=True)
     source_scraped_blog_id = db.Column(Integer, ForeignKey("scraped_blogs.id"), unique=True, nullable=False)
     status = db.Column(SQLEnum(BlogStatus), default=BlogStatus.DRAFT, nullable=False)
+    summary_links = db.relationship(
+        "RewrittenBlogSummary",
+        back_populates="rewritten_blog",
+        cascade="all, delete-orphan",
+    )
 
     def to_dict(self) -> dict:
         return {
@@ -26,6 +31,7 @@ class RewrittenBlog(db.Model, TimestampMixin):
             "content": self.content,
             "source_scraped_blog_id": self.source_scraped_blog_id,
             "status": self.status.value if self.status else None,
+            "summary_ids": [link.summary_id for link in self.summary_links],
             "created_at": self.created_at.isoformat() if getattr(self, "created_at", None) else None,
             "updated_at": self.updated_at.isoformat() if getattr(self, "updated_at", None) else None,
         }
