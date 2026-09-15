@@ -7,6 +7,8 @@ from langgraph.graph import StateGraph
 from app import create_app
 from clients.lmstudio_client import lmstudio_client
 from extensions import db
+from models.rewritten_blog import BlogStatus, RewrittenBlog
+from models.rewritten_blog_summary import RewrittenBlogSummary
 from models.summary import Summary
 
 
@@ -25,45 +27,39 @@ class State(TypedDict):
 
 
 def prepare_rewriting_prompt(summaries: list[dict]) -> str:
-    if not summaries:
-        raise ValueError("At least one summary is required to rewrite a blog")
-
-    summaries_json = json.dumps(summaries, ensure_ascii=False, indent=2)
-    return f"""
-You are an expert editorial writer.
-
-You are receiving multiple summaries of related source articles. Synthesize
-them into ONE coherent, original blog post. The blog must combine the key
-facts and insights across the summaries into a unified narrative rather than
-rewriting or listing each summary separately.
-
-SOURCE SUMMARIES
-================
-{summaries_json}
-================
-
-WRITING RULES
-1. Use only information supported by the supplied summaries.
-2. Preserve important names, organizations, products, dates, numbers, and
-   technical terms accurately.
-3. Preserve attribution and uncertainty. Do not turn claims, estimates, or
-   possibilities into established facts.
-4. Resolve repetition by combining overlapping points, but do not invent
-   connections or conclusions that the sources do not support.
-5. Organize the post with a clear progression: introduction, meaningful
-   supporting sections, and a concise conclusion.
-6. Write in a professional, readable, neutral tone.
-7. Do not mention the summaries, this prompt, or the writing process.
-8. Do not include markdown fences, citations, or unsupported opinions.
-9. Keep the blog post between 500 and 800 words.
-
-Return ONLY valid JSON with exactly this structure:
-{{
-  "title": "A clear title for the synthesized blog post",
-  "content": "The complete blog post content"
-}}
+    summaries_text = ""
+    for i, summary in enumerate(summaries, 1):
+        summaries_text += f"""
+--- Summary {i} ---
+Title: {summary["title"]}
+Content: {summary["content"]}
 """
 
+    return f"""You are an expert blog writer for a professional publication.
+
+You will receive {len(summaries)} article summaries on related topics.
+Your job is to synthesize them into ONE cohesive, engaging, well-structured blog post.
+
+INPUT SUMMARIES:
+{summaries_text}
+
+WRITING INSTRUCTIONS:
+1. Write a single unified blog post that naturally covers all the key ideas from the summaries.
+2. Do NOT just concatenate the summaries — synthesize them into a flowing narrative.
+3. Write an engaging introduction that hooks the reader.
+4. Use Markdown formatting: ## for section headings, **bold** for emphasis, bullet points where appropriate.
+5. Write a strong conclusion that ties everything together.
+6. Tone: professional but conversational. No fluff, no filler.
+7. Length: 400-700 words.
+8. Do not mention that this post is based on summaries or other articles.
+
+OUTPUT FORMAT:
+Return ONLY valid JSON with no Markdown fences, no extra text, nothing else.
+
+{{
+    "title": "A compelling, specific blog post title",
+    "content": "Full blog post in Markdown format"
+}}"""
 
 def parse_model_json(content: str | None, finish_reason: str | None) -> dict:
     if not content:
@@ -105,12 +101,19 @@ def fetch_summaries(state : State) -> dict:
         flush=True,
     )
     summaries: list[dict] = []
-    for id in state["summary_ids"]:
-        summary = db.session.get(Summary, id)
+    for summary_id in state["summary_ids"]:
+        summary = (
+            db.session.query(Summary)
+            .filter_by(id=summary_id, is_processed=False)
+            .first()
+        )
         if summary is not None:
             summaries.append(summary.to_dict())
         else:
-            print(f"[rewrite] Summary ID {id} was not found", flush=True)
+            print(
+                f"[rewrite] Summary ID {summary_id} was not found or is already processed",
+                flush=True,
+            )
 
     print(f"[rewrite] Loaded {len(summaries)} summaries", flush=True)
     return {"summaries": summaries}
@@ -153,14 +156,40 @@ def rewrite_blog(state : State) -> dict:
     return {"draft_blog": draft_blog}
 
 def persist_draft(state : State) -> dict:
-    # Persistence is intentionally deferred until the rewritten-blog schema
-    # supports links to multiple source summaries.
-    print(
-        "[rewrite] Draft persistence skipped; schema does not yet support "
-        "multiple source summaries",
-        flush=True,
+    draft_blog = state["draft_blog"]
+    if draft_blog is None:
+        raise ValueError("No draft blog was produced")
+
+    summaries = [
+        db.session.get(Summary, summary_id)
+        for summary_id in draft_blog["source_summary_ids"]
+    ]
+    if any(summary is None for summary in summaries):
+        raise ValueError("One or more source summaries no longer exist")
+
+    blog = RewrittenBlog(
+        title=draft_blog["title"],
+        content=draft_blog["content"],
+        status=BlogStatus.DRAFT,
     )
-    return {"draft_blog": state["draft_blog"]}
+    db.session.add(blog)
+    db.session.flush()
+    db.session.add_all(
+        RewrittenBlogSummary(
+            rewritten_blog_id=blog.id,
+            summary_id=summary_id,
+        )
+        for summary_id in draft_blog["source_summary_ids"]
+    )
+    db.session.commit()
+
+    print(f"[rewrite] Persisted rewritten blog ID {blog.id}", flush=True)
+    return {
+        "draft_blog": {
+            **draft_blog,
+            "id": blog.id,
+        }
+    }
 
 
 graph_builder = StateGraph(State)
