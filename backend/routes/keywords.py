@@ -9,8 +9,10 @@ keywords_bp = Blueprint('keywords', __name__)
 def create_keyword():
     data = request.get_json()
 
-    if not data or 'name' not in data or not data['name'] or not data['name'].strip():
+    if not data or 'name' not in data or not isinstance(data['name'], str) or not data['name'].strip():
         abort(400, "name field required")
+
+    data["name"] = data["name"].strip()
 
     existing = Keywords.query.filter_by(name=data['name']).first()
     if existing:
@@ -29,19 +31,30 @@ def get_all_keywords():
     keywords = Keywords.query.all()
     return jsonify({"keywords": [k.to_dict() for k in keywords]})
 
-@keywords_bp.post("/delete-keyword")
-def delete_keyword():
-    data = request.get_json()
 
-    if not data or "id" not in data:
-        return {"error": "ID is required"}, 400
-
-    keyword = Keywords.query.get(data["id"])
-
+@keywords_bp.get("/keywords/<int:keyword_id>")
+def get_keyword(keyword_id: int):
+    keyword = db.session.get(Keywords, keyword_id)
     if not keyword:
-        return {"error": "Keyword already deleted"}, 200
+        abort(404, "Keyword not found")
+    return jsonify({"keyword": keyword.to_dict()})
+
+
+@keywords_bp.delete("/keywords/<int:keyword_id>")
+def delete_keyword(keyword_id: int):
+    keyword = db.session.get(Keywords, keyword_id)
+    if not keyword:
+        abort(404, "Keyword not found")
 
     db.session.delete(keyword)
     db.session.commit()
 
-    return {"message": "Keyword deleted successfully"}, 200
+    return jsonify({"message": "Keyword deleted successfully"}), 200
+
+
+@keywords_bp.delete("/keywords")
+def delete_all_keywords():
+    deleted_count = Keywords.query.delete(synchronize_session=False)
+    db.session.commit()
+
+    return jsonify({"message": "All keywords deleted successfully", "deleted_count": deleted_count}), 200
