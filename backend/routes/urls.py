@@ -11,37 +11,29 @@ url_bp = Blueprint('urls', __name__)
 def create_url():
     data = request.get_json(silent=True)
 
-    if not isinstance(data, dict) or not data.get("url"):
+    if not isinstance(data, dict) or "id" in data:
+        abort(400, "JSON body without id required")
+    if not isinstance(data.get("url"), str) or not data["url"].strip():
         abort(400, "url field required")
 
-
-
-    # handle missing is_active value (default True)
-    is_active = True
-    if 'is_active' in data:
-        is_active = data['is_active']
+    url_value = data["url"].strip()
+    is_active = data.get("is_active", True)
     if not isinstance(is_active, bool):
         abort(400, "is_active must be a boolean")
 
-    new_url = Url(url=data["url"], is_active=is_active)
+    new_url = Url(url=url_value, is_active=is_active)
 
-    # check validity of data (regex)
     if is_valid(new_url.url):
-
-        # check if url already exists
-        existing = Url.query.filter_by(url=data['url']).first()
+        existing = Url.query.filter_by(url=new_url.url).first()
 
         if existing:
             abort(409, "URL already exists")
 
-        # save url to db
         db.session.add(new_url)
         db.session.commit()
 
-        # success
-        return jsonify({"message": f"URL {new_url.url} added"}), 201
+        return jsonify({"url": new_url.to_dict()}), 201
 
-    # Invalid
     abort(400, "URL is invalid")
 
 @url_bp.get("/urls")

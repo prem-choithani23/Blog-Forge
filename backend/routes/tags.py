@@ -7,23 +7,25 @@ tag_bp = Blueprint('tags', __name__)
 
 @tag_bp.post("/tags")
 def create_tag():
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data or 'name' not in data or not isinstance(data['name'], str) or not data['name'].strip():
+    if not isinstance(data, dict) or "id" in data:
+        abort(400, "JSON body without id required")
+    if "name" not in data or not isinstance(data["name"], str) or not data["name"].strip():
         abort(400, "name field required")
 
-    data["name"] = data["name"].strip()
+    name = data["name"].strip()
 
-    existing = Tag.query.filter_by(name=data['name']).first()
+    existing = Tag.query.filter_by(name=name).first()
     if existing:
         abort(409, "Tag already exists")
 
-    tag = Tag(name=data['name'])
+    tag = Tag(name=name)
 
     db.session.add(tag)
     db.session.commit()
 
-    return jsonify({"message": f"Tag '{tag.name}' created"}), 201
+    return jsonify({"tag": tag.to_dict()}), 201
 
 
 @tag_bp.get("/tags")
@@ -37,6 +39,30 @@ def get_tag(tag_id: int):
     tag = db.session.get(Tag, tag_id)
     if not tag:
         abort(404, "Tag not found")
+    return jsonify({"tag": tag.to_dict()})
+
+
+@tag_bp.patch("/tags/<int:tag_id>")
+def update_tag(tag_id: int):
+    tag = db.session.get(Tag, tag_id)
+    if not tag:
+        abort(404, "Tag not found")
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        abort(400, "JSON body required")
+    if set(data) - {"name"}:
+        abort(400, "Only the name field can be updated")
+    if not isinstance(data["name"], str) or not data["name"].strip():
+        abort(400, "name field required")
+
+    name = data["name"].strip()
+    existing = Tag.query.filter_by(name=name).first()
+    if existing and existing.id != tag.id:
+        abort(409, "Tag already exists")
+
+    tag.name = name
+    db.session.commit()
     return jsonify({"tag": tag.to_dict()})
 
 

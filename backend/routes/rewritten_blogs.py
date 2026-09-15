@@ -8,9 +8,11 @@ rewritten_blog_bp = Blueprint('rewritten_blogs', __name__)
 
 @rewritten_blog_bp.post("/rewritten-blogs")
 def create_rewritten_blog():
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data or 'source_scraped_blog_id' not in data or not data['source_scraped_blog_id']:
+    if not isinstance(data, dict) or "id" in data:
+        abort(400, "JSON body without id required")
+    if "source_scraped_blog_id" not in data or not data["source_scraped_blog_id"]:
         abort(400, "source_scraped_blog_id required")
 
     # Validate that the referenced scraped blog actually exists
@@ -40,7 +42,7 @@ def create_rewritten_blog():
     db.session.add(blog)
     db.session.commit()
 
-    return jsonify({"message": f"Rewritten blog linked to scraped blog ID {blog.source_scraped_blog_id} added"}), 201
+    return jsonify({"rewritten_blog": blog.to_dict()}), 201
 
 
 @rewritten_blog_bp.get("/rewritten-blogs")

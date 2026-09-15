@@ -8,12 +8,20 @@ scraped_blog_bp = Blueprint('scraped_blogs', __name__)
 
 @scraped_blog_bp.post("/scraped-blogs")
 def create_scraped_blog():
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data or 'source_url' not in data or not data['source_url']:
+    if not isinstance(data, dict) or "id" in data:
+        abort(400, "JSON body without id required")
+    if not isinstance(data.get("source_url"), str) or not data["source_url"].strip():
         abort(400, "source_url required")
 
-    existing = ScrapedBlog.query.filter_by(source_url=data['source_url']).first()
+    source_url = data["source_url"].strip()
+    if not isinstance(data.get("is_processed", False), bool):
+        abort(400, "is_processed must be a boolean")
+    if isinstance(data.get("match_score", 0), bool) or not isinstance(data.get("match_score", 0), int):
+        abort(400, "match_score must be an integer")
+
+    existing = ScrapedBlog.query.filter_by(source_url=source_url).first()
     if existing:
         abort(409, "Blog already exists")
 
@@ -25,7 +33,7 @@ def create_scraped_blog():
     blog = ScrapedBlog(
         title=data.get("title"),
         content=data.get("content"),
-        source_url=data["source_url"],
+        source_url=source_url,
         is_processed=data.get("is_processed", False),
         match_score=data.get("match_score", 0),
         url_id=data.get("url_id")
@@ -34,7 +42,7 @@ def create_scraped_blog():
     db.session.add(blog)
     db.session.commit()
 
-    return jsonify({"message": f"Blog '{blog.source_url}' added"}), 201
+    return jsonify({"blog": blog.to_dict()}), 201
 
 
 @scraped_blog_bp.get("/scraped-blogs")
