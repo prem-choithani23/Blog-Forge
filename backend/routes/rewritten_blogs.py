@@ -54,13 +54,8 @@ def create_rewritten_blog():
     blog = RewrittenBlog(
         title=data.get("title"),
         content=data.get("content"),
-        # Kept for compatibility with the existing schema; summaries are the
-        # authoritative source relationship.
-        source_scraped_blog_id=summaries[0].scraped_blog_id,
         status=status_enum
     )
-    if blog.source_scraped_blog_id is None:
-        abort(400, "The selected summaries must reference scraped blogs")
 
     db.session.add(blog)
     db.session.flush()
@@ -112,9 +107,6 @@ def update_rewritten_blog(blog_id: int):
             continue
         setattr(blog, field, value)
     if summaries is not None:
-        if summaries[0].scraped_blog_id is None:
-            abort(400, "The selected summaries must reference scraped blogs")
-        blog.source_scraped_blog_id = summaries[0].scraped_blog_id
         _replace_summary_links(blog, data["summary_ids"])
     db.session.commit()
     return jsonify({"rewritten_blog": blog.to_dict()})

@@ -2,6 +2,7 @@ from sqlalchemy import ForeignKey, Integer, UniqueConstraint
 
 from extensions import db
 from models.base import TimestampMixin
+from models.summary import Summary
 
 
 class RewrittenBlogSummary(db.Model, TimestampMixin):
@@ -31,7 +32,7 @@ class RewrittenBlogSummary(db.Model, TimestampMixin):
         "RewrittenBlog",
         back_populates="summary_links",
     )
-    summary = db.relationship("Summary")
+    summary = db.relationship(Summary)
 
     def to_dict(self) -> dict:
         return {
