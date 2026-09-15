@@ -65,18 +65,28 @@ Return ONLY valid JSON with exactly this structure:
 
 
 def fetch_summaries(state : State) -> dict:
-
+    print(
+        f"[rewrite] Fetching summaries for IDs: {state['summary_ids']}",
+        flush=True,
+    )
     summaries: list[dict] = []
     for id in state["summary_ids"]:
         summary = db.session.get(Summary, id)
         if summary is not None:
             summaries.append(summary.to_dict())
+        else:
+            print(f"[rewrite] Summary ID {id} was not found", flush=True)
 
+    print(f"[rewrite] Loaded {len(summaries)} summaries", flush=True)
     return {"summaries": summaries}
 
 def rewrite_blog(state : State) -> dict:
-
+    print(
+        f"[rewrite] Preparing rewrite prompt from {len(state['summaries'])} summaries",
+        flush=True,
+    )
     prompt = prepare_rewriting_prompt(state['summaries'])
+    print("[rewrite] Sending synthesis request to language model", flush=True)
 
     response = lmstudio_client.chat.completions.create(
         model="qwen/qwen3-vl-8b",
@@ -89,6 +99,7 @@ def rewrite_blog(state : State) -> dict:
         temperature=0.3,
         max_tokens=1000,
     )
+    print("[rewrite] Language model response received", flush=True)
 
     result = json.loads(
         response.choices[0].message.content
@@ -100,11 +111,17 @@ def rewrite_blog(state : State) -> dict:
         "source_summary_ids": state["summary_ids"],
         "status": "DRAFT",
     }
+    print(f"[rewrite] Draft created: {draft_blog['title']}", flush=True)
     return {"draft_blog": draft_blog}
 
 def persist_draft(state : State) -> dict:
     # Persistence is intentionally deferred until the rewritten-blog schema
     # supports links to multiple source summaries.
+    print(
+        "[rewrite] Draft persistence skipped; schema does not yet support "
+        "multiple source summaries",
+        flush=True,
+    )
     return {"draft_blog": state["draft_blog"]}
 
 
@@ -136,9 +153,9 @@ def run_rewriting(summary_ids: list[int]) -> dict:
         "errors": [],
     }
     with app.app_context():
-        print(f"Starting rewrite for summaries: {summary_ids}", flush=True)
+        print(f"[rewrite] Starting rewrite for summaries: {summary_ids}", flush=True)
         result = graph.invoke(initial_state)
-        print("Rewrite complete.", flush=True)
+        print("[rewrite] Rewrite workflow complete", flush=True)
         return result
 
 
